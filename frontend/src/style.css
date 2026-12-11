@@ -99,6 +99,11 @@ pre { white-space: pre-wrap; background: var(--sky); padding: 1rem; border-radiu
 .scheme { display: flex; flex-direction: column; gap: .6rem; border-top: 4px solid var(--line); margin: 0; }
 .scheme.green { border-top-color: var(--green); }
 .scheme.amber { border-top-color: #e3a008; }
+.scheme.red { border-top-color: var(--red); }
+.checks { list-style: none; padding: 0; display: grid; gap: .2rem; font-size: .88rem; }
+.checks .pass::before { content: "\2713  "; color: var(--green); font-weight: 700; }
+.checks .warn::before { content: "?  "; color: var(--amber); font-weight: 700; }
+.checks .bad::before { content: "\2715  "; color: var(--red); font-weight: 700; }
 .scheme h3 { color: var(--navy); font-size: 1.15rem; line-height: 1.3; }
 .dept { color: var(--muted); font-size: .9rem; }
 .detail h4 { font-size: .8rem; color: var(--navy); }
@@ -109,6 +114,7 @@ pre { white-space: pre-wrap; background: var(--sky); padding: 1rem; border-radiu
 .badge.green { background: #e3f5ec; color: var(--green); }
 .badge.amber { background: #fff4e0; color: var(--amber); }
 .badge.blue { background: #e4eefd; color: var(--blue); }
+.badge.red { background: #fdecea; color: var(--red); }
 .card-foot { display: flex; justify-content: space-between; gap: .5rem; font-size: .82rem; color: var(--muted); margin-top: auto; padding-top: .5rem; border-top: 1px solid var(--line); word-break: break-all; }
 .empty { padding: 2rem; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 1rem; }

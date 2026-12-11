@@ -1,6 +1,7 @@
 """AidBridge - Module 1: Scheme Discovery API."""
 import io
 import json
+import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -11,7 +12,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pypdf import PdfReader
 
-from .config import configuration_summary, env, llm_configured, print_configuration_status
+from . import datagov
+from .config import (configuration_summary, env, gemini_models, llm_configured,
+                     openai_model, print_configuration_status)
+from .eligibility import evaluate
+
+log = logging.getLogger("aidbridge")
+
+MYSCHEME = "https://www.myscheme.gov.in"
+OFFICIAL_DOMAINS = ["myscheme.gov.in", "gov.in", "nic.in"]
+GROUPS = ("eligible", "potential", "verify", "not_eligible", "other")
+NOT_FOUND = "Not stated in source - check the official page."
 
 
 @asynccontextmanager
@@ -20,14 +31,9 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="AidBridge Scheme Discovery API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="AidBridge Scheme Discovery API", version="1.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=env("CORS_ORIGINS", "http://localhost:5173").split(","),
                    allow_methods=["*"], allow_headers=["*"])
-
-MYSCHEME = "https://www.myscheme.gov.in"
-OFFICIAL_DOMAINS = ["myscheme.gov.in", "gov.in", "nic.in"]
-CATEGORIES = ("potential", "verify", "other")
-NOT_FOUND = "Not stated in source - check the official page."
 
 
 class SchemeQuery(BaseModel):
@@ -35,6 +41,7 @@ class SchemeQuery(BaseModel):
     state: str | None = None
     district: str | None = None
     age: int | None = None
+    gender: str | None = None
     annual_income: float | None = None
     occupation: str | None = None
     category: str | None = None
@@ -48,30 +55,67 @@ def http_error(e):
     return f"HTTP {code}" if code else "network error"
 
 
-# ---------- AI (Gemini or OpenAI, via plain REST) ----------
-def ask_llm(prompt):
-    """Send a prompt, get JSON back. Returns None when no AI key is set."""
-    if env("GEMINI_API_KEY"):
-        model = env("GEMINI_MODEL", "gemini-2.5-flash")
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                          headers={"x-goog-api-key": env("GEMINI_API_KEY")},
-                          json={"contents": [{"parts": [{"text": prompt}]}],
-                                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}},
-                          timeout=90)
-        r.raise_for_status()
-        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    elif env("OPENAI_API_KEY"):
-        r = requests.post("https://api.openai.com/v1/chat/completions",
-                          headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"},
-                          json={"model": env("OPENAI_MODEL", "gpt-4o-mini"), "temperature": 0.1,
-                                "response_format": {"type": "json_object"},
-                                "messages": [{"role": "user", "content": prompt}]},
-                          timeout=90)
-        r.raise_for_status()
-        text = r.json()["choices"][0]["message"]["content"]
-    else:
-        return None
+# ---------- AI (Gemini first, OpenAI as fallback, via plain REST) ----------
+class LLMUnavailable(Exception):
+    """AI could not answer. The message has status codes only, never keys."""
+
+
+class ModelMissing(Exception):
+    """This Gemini model name is not open to the key's account."""
+
+
+def _json_from(text):
     return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
+
+
+def _gemini(prompt, model):
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                      headers={"x-goog-api-key": env("GEMINI_API_KEY")},
+                      json={"contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}},
+                      timeout=90)
+    if r.status_code == 404 and "model" in r.text.lower():
+        raise ModelMissing(model)
+    r.raise_for_status()
+    return _json_from(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+
+
+def _openai(prompt):
+    r = requests.post("https://api.openai.com/v1/chat/completions",
+                      headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"},
+                      json={"model": openai_model(), "temperature": 0.1,
+                            "response_format": {"type": "json_object"},
+                            "messages": [{"role": "user", "content": prompt}]},
+                      timeout=90)
+    r.raise_for_status()
+    return _json_from(r.json()["choices"][0]["message"]["content"])
+
+
+def ask_llm(prompt):
+    """Send a prompt, get JSON back. Returns None when no AI key is set.
+
+    Gemini is tried with the configured model, then the fallback names.
+    If Gemini cannot answer, OpenAI is tried when its key is set.
+    """
+    problems = []
+    if env("GEMINI_API_KEY"):
+        for model in gemini_models():
+            try:
+                return _gemini(prompt, model)
+            except ModelMissing:
+                problems.append(f"Gemini model {model} is not available")
+            except (requests.RequestException, ValueError, KeyError, IndexError) as e:
+                problems.append(f"Gemini failed ({http_error(e)})")
+                break
+    if env("OPENAI_API_KEY"):
+        try:
+            return _openai(prompt)
+        except (requests.RequestException, ValueError, KeyError, IndexError) as e:
+            problems.append(f"OpenAI failed ({http_error(e)})")
+    if problems:
+        log.warning("AI providers failed: %s", "; ".join(problems))
+        raise LLMUnavailable("; ".join(problems))
+    return None
 
 
 # ---------- External sources ----------
@@ -85,28 +129,28 @@ def tavily_search(query, domains=None):
     return r.json().get("results", [])
 
 
-def datagov_records(state):
-    key, resource = env("DATAGOV_API_KEY"), env("DATAGOV_RESOURCE_ID")
-    if not key or not resource:
-        return {"status": "not_configured",
-                "message": "Add DATAGOV_API_KEY and DATAGOV_RESOURCE_ID to backend/.env to show data.gov.in data."}
-    params = {"api-key": key, "format": "json", "limit": 10}
-    if env("DATAGOV_STATE_FIELD") and state:
-        params[f"filters[{env('DATAGOV_STATE_FIELD')}]"] = state
-    try:
-        r = requests.get(f"https://api.data.gov.in/resource/{resource}", params=params, timeout=30)
-        r.raise_for_status()
-        d = r.json()
-    except (requests.RequestException, ValueError) as e:
-        return {"status": "error", "message": f"data.gov.in request failed ({http_error(e)})."}
-    return {"status": "ok", "title": d.get("title", "data.gov.in dataset"), "total": d.get("total", 0),
-            "fields": [f.get("id") for f in d.get("field", [])], "records": d.get("records", [])[:10],
-            "source_url": "https://data.gov.in", "resource_id": resource}
-
-
 # ---------- Scheme cards ----------
 def is_official(url):
     return any(d in url for d in (".gov.in", ".nic.in"))
+
+
+LLM_PROMPT = """You help Indian citizens find government schemes.
+Citizen profile: {profile}
+Search results: {sources}
+
+Using ONLY the search results, list each distinct government scheme they describe.
+Rules: never invent facts, amounts, documents or links. If a detail is missing write "{missing}".
+Use simple language. Do not decide who is eligible. Only report rules that a source states.
+
+In "criteria" copy only the rules the source states, else use null or an empty list:
+min_age (number|null), max_age (number|null), max_income (yearly rupees as number|null),
+gender ("female"|"male"|null), states (list of state names or []),
+occupations (list of lowercase words like ["farmer"] or []),
+education_levels (list or []), categories (list like ["sc","st"] or []).
+
+Return JSON: {{"schemes": [{{"name": "", "department": "", "description": "", "benefits": "",
+"eligibility": "", "documents": "", "application_process": "", "apply_url": "",
+"source_index": 0, "match_reason": "", "criteria": {{}}}}]}}"""
 
 
 def build_schemes(profile, results, searched_at, warnings):
@@ -118,22 +162,11 @@ def build_schemes(profile, results, searched_at, warnings):
     if llm_configured():
         sources = [{"index": i, "title": r.get("title", ""), "url": r["url"], "text": r.get("content", "")[:1500]}
                    for i, r in enumerate(results)]
-        prompt = f"""You help Indian citizens find government schemes.
-Citizen profile: {json.dumps(profile)}
-Search results: {json.dumps(sources)}
-
-Using ONLY the search results, list each distinct government scheme they describe.
-Rules: never invent facts, amounts, documents or links. If a detail is missing write "{NOT_FOUND}".
-Use simple language. Never say the citizen IS eligible - only "may match".
-category: "potential" if the source's stated criteria appear to fit the profile,
-"verify" if criteria are unclear or partly fit, "other" if related but not a clear fit.
-Return JSON: {{"schemes": [{{"name": "", "department": "", "description": "", "benefits": "",
-"eligibility": "", "documents": "", "application_process": "", "apply_url": "",
-"source_index": 0, "category": "potential|verify|other", "match_reason": ""}}]}}"""
+        prompt = LLM_PROMPT.format(profile=json.dumps(profile), sources=json.dumps(sources), missing=NOT_FOUND)
         try:
             ai = ask_llm(prompt)
-        except Exception:
-            warnings.append("AI summary failed, so raw search results are shown instead.")
+        except LLMUnavailable as e:
+            warnings.append(f"AI summary failed ({e}), so raw search results are shown instead.")
     else:
         warnings.append("No AI key set (GEMINI_API_KEY or OPENAI_API_KEY), so raw search results are shown.")
 
@@ -144,21 +177,26 @@ Return JSON: {{"schemes": [{{"name": "", "department": "", "description": "", "b
             if not isinstance(i, int) or not 0 <= i < len(results):
                 continue  # drop anything not tied to a real source
             url = results[i]["url"]
-            cat = s.get("category") if s.get("category") in CATEGORIES else "other"
-            if cat == "potential" and not is_official(url):
-                cat = "verify"  # unofficial source -> needs verification
+            check = evaluate(profile, s.get("criteria"))
+            category = check["status"]
+            if category in ("eligible", "potential") and not is_official(url):
+                category = "verify"  # unofficial source -> needs verification
             cards.append({k: s.get(k) or NOT_FOUND for k in
                           ("name", "department", "description", "benefits", "eligibility",
                            "documents", "application_process")} | {
-                "match_reason": s.get("match_reason", ""), "category": cat, "source_url": url,
-                "apply_url": s.get("apply_url") if s.get("apply_url") in urls else url,
+                "match_reason": s.get("match_reason", ""), "category": category,
+                "eligibility_check": check, "criteria": s.get("criteria") or {},
+                "source_url": url, "apply_url": s.get("apply_url") if s.get("apply_url") in urls else url,
                 "official": is_official(url), "search_date": date(results[i])})
         return cards
     return [{"name": r.get("title", "Untitled"), "department": NOT_FOUND,
              "description": r.get("content", "")[:400], "benefits": NOT_FOUND, "eligibility": NOT_FOUND,
              "documents": NOT_FOUND, "application_process": NOT_FOUND, "match_reason": "",
-             "category": "verify" if is_official(r["url"]) else "other", "source_url": r["url"],
-             "apply_url": r["url"], "official": is_official(r["url"]), "search_date": date(r)} for r in results]
+             "category": "verify" if is_official(r["url"]) else "other",
+             "eligibility_check": {"status": "verify", "checked": [], "failed": [], "unknown": [],
+                                   "reasons": ["No AI summary, so no eligibility rules were read."]},
+             "source_url": r["url"], "apply_url": r["url"], "official": is_official(r["url"]),
+             "search_date": date(r)} for r in results]
 
 
 # ---------- Endpoints ----------
@@ -205,8 +243,8 @@ async def profile_from_pdf(file: UploadFile = File(...)):
         if ai:
             profile = {k: str(ai.get(k) or profile[k]) for k in profile}
             method = "AI"
-    except Exception:
-        pass
+    except LLMUnavailable as e:
+        log.info("PDF extraction used pattern matching only: %s", e)
     return {"filename": file.filename, "pages": len(reader.pages), "text": text[:4000],
             "profile": profile, "method": method}
 
@@ -234,11 +272,14 @@ def search_schemes(q: SchemeQuery):
     pick = lambda c: [s for s in schemes if s["category"] == c]
     return {
         "profile": profile, "search_query": query, "searched_at": searched_at,
-        "potential_matches": pick("potential"), "needs_verification": pick("verify"), "other_relevant": pick("other"),
-        "datagov": datagov_records(q.state),
+        "eligible_matches": pick("eligible"), "potential_matches": pick("potential"),
+        "needs_verification": pick("verify"), "not_eligible": pick("not_eligible"),
+        "other_relevant": pick("other"),
+        "datagov": datagov.collect(q.state or ""),
         "myscheme": {"portal": MYSCHEME, "search_url": f"{MYSCHEME}/search",
                      "note": "myScheme has no documented public API. Use the portal to verify schemes."},
         "warnings": warnings,
         "disclaimer": "These are possible matches from public sources, not confirmed eligibility. "
+                      "Eligibility checks use only rules written on the official page. "
                       "Always confirm with the official department before applying.",
     }

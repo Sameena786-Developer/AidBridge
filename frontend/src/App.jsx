@@ -17,6 +17,7 @@ const FIELDS = [
   ["annual_income", "Annual family income (₹)", "number", true],
   ["occupation", "Occupation", "text", true, ["Student", "Farmer", "Salaried", "Self-employed", "Daily wage worker", "Unemployed", "Homemaker", "Retired"]],
   ["category", "Category (optional)", "text", false, ["General", "OBC", "SC", "ST", "EWS", "Minority"]],
+  ["gender", "Gender (optional)", "text", false, ["Female", "Male", "Other", "Prefer not to say"]],
   ["education_level", "Education level", "text", true, ["No formal education", "Primary", "Secondary (10th)", "Higher Secondary (12th)", "Diploma", "Undergraduate", "Postgraduate"]],
 ];
 const EMPTY = Object.fromEntries([...FIELDS.map((f) => [f[0], ""]), ["query", ""]]);
@@ -33,8 +34,10 @@ const STEPS = [
   ["Review and apply", "See possible matches, what to verify, and where to apply."],
 ];
 const GROUPS = [
-  ["potential_matches", "Potential matches", "Criteria in the official source appear to fit your profile.", "green"],
-  ["needs_verification", "Needs eligibility verification", "Some criteria are unclear or need checking with the department.", "amber"],
+  ["eligible_matches", "Eligible by stated rules", "Every rule written on the official page matches your details. Still confirm with the department.", "green"],
+  ["potential_matches", "Potentially eligible", "Some stated rules match your details. Check the rest before you apply.", "green"],
+  ["needs_verification", "Needs eligibility verification", "A rule needs details we do not have, or the source states no clear rule.", "amber"],
+  ["not_eligible", "Not eligible by stated rules", "A rule written on the official page does not match your details.", "red"],
   ["other_relevant", "Other relevant schemes", "Related schemes that may still be useful to you.", "grey"],
 ];
 
@@ -261,6 +264,16 @@ function SchemeCard({ s, tone, label }) {
         <div key={t} className="detail"><h4>{t}</h4><p>{v}</p></div>
       ))}
       {s.match_reason && <p className="reason">{s.match_reason}</p>}
+      {s.eligibility_check && (s.eligibility_check.checked.length + s.eligibility_check.failed.length + s.eligibility_check.unknown.length > 0) && (
+        <div className="detail">
+          <h4>Eligibility check</h4>
+          <ul className="checks">
+            {s.eligibility_check.failed.map((t) => <li key={t} className="bad">{t}</li>)}
+            {s.eligibility_check.unknown.map((t) => <li key={t} className="warn">{t}</li>)}
+            {s.eligibility_check.checked.map((t) => <li key={t} className="pass">{t}</li>)}
+          </ul>
+        </div>
+      )}
       <div className="card-foot">
         <a href={s.source_url} target="_blank" rel="noreferrer">Source: {host}</a>
         <span>{s.search_date}</span>
@@ -275,9 +288,15 @@ function DataGov({ d }) {
   return (
     <div className="group">
       <h2>From data.gov.in</h2>
-      {d.status !== "ok" ? <p className="alert warn">{d.message}</p> : (
+      {(d.datasets || []).filter((x) => x.status !== "ok").map((x) => (
+        <p key={x.resource_id} className="alert warn">
+          {x.message} <a href={x.source_url} target="_blank" rel="noreferrer">Dataset page ↗</a>
+        </p>
+      ))}
+      {d.status !== "ok" ? (!d.datasets?.length && <p className="alert warn">{d.message}</p>) : (
         <>
-          <p className="muted">{d.title} · {d.total} records · resource {d.resource_id}</p>
+          <p className="muted">{d.title} · {d.total} records · {d.datasets.length} dataset(s)</p>
+          <p className="muted">{d.note}</p>
           <div className="table-wrap">
             <table>
               <thead><tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr></thead>
