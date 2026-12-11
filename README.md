@@ -23,6 +23,17 @@ Check the configuration at any time (it prints booleans only, never keys):
 Windows shortcut: double-click `start-aidbridge.bat`, or run `.\start-aidbridge.ps1` in PowerShell.
 It does the same setup, never overwrites your keys, and starts both servers.
 
+## Share the project with keys (private, not GitHub)
+Copy the keys into one local file and share the folder with people you trust:
+
+```bash
+backend/venv/Scripts/python.exe scripts/make-keys-file.py
+```
+
+This writes `AIDBRIDGE-KEYS.txt` in the project root. The file holds the same settings as `backend/.env`.
+`.gitignore` blocks this file, so GitHub never gets it. On the other computer, copy it to `backend/.env`,
+then run `npm run setup` and `npm run dev`. Do not post the file online.
+
 ## 1. Backend
 ```bash
 cd backend
