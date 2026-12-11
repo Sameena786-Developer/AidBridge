@@ -31,8 +31,12 @@ backend/venv/Scripts/python.exe scripts/make-keys-file.py
 ```
 
 This writes `AIDBRIDGE-KEYS.txt` in the project root. The file holds the same settings as `backend/.env`.
-`.gitignore` blocks this file, so GitHub never gets it. On the other computer, copy it to `backend/.env`,
-then run `npm run setup` and `npm run dev`. Do not post the file online.
+It also holds a short guide for your friends, in its top comments:
+what to install, how to copy the file to `backend/.env`, how to start the app,
+how to check the keys, and what to do if a command fails.
+
+`.gitignore` blocks this file, so GitHub never gets it. Do not post the file online.
+To use it on another computer, open the file and follow Step 1 to Step 4 in its top comments.
 
 ## 1. Backend
 ```bash
