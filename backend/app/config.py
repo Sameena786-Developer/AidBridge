@@ -14,6 +14,27 @@ PROJECT_DIR = BACKEND_DIR.parent
 # AIDBRIDGE_ENV_FILE lets a test use another file, so real keys stay untouched.
 ENV_FILE = Path(os.getenv("AIDBRIDGE_ENV_FILE") or (BACKEND_DIR / ".env"))
 
+
+def ensure_env_file():
+    """Create backend/.env from .env.example when it is missing.
+
+    The app then starts with defaults and no manual environment variables.
+    An existing .env is never touched, and a test file is never created.
+    """
+    if ENV_FILE.exists() or os.getenv("AIDBRIDGE_ENV_FILE"):
+        return False
+    example = BACKEND_DIR / ".env.example"
+    if not example.exists():
+        return False
+    try:
+        ENV_FILE.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+CREATED_ENV_FILE = ensure_env_file()
+
 # Load once, before any API client is created.
 load_dotenv(ENV_FILE, override=False)
 
@@ -88,7 +109,10 @@ def print_configuration_status():
     """Print a short, secret-free status block and warnings at startup."""
     s = configuration_summary()
     print(f"\nAidBridge configuration")
-    print(f"  .env file : {ENV_FILE} ({'found' if ENV_FILE.exists() else 'MISSING - copy .env.example to .env'})")
+    state = "found" if ENV_FILE.exists() else "MISSING"
+    if CREATED_ENV_FILE:
+        state = "created from .env.example - add your keys"
+    print(f"  .env file : {ENV_FILE} ({state})")
     print(f"  Tavily    : {'configured' if s['tavily'] else 'missing (TAVILY_API_KEY)'}")
     if s["llm_provider"] == "gemini":
         print(f"  AI        : Gemini ({s['gemini_model']})")

@@ -5,16 +5,23 @@ Find government schemes from official sources using a citizen profile (form or P
 ## Requirements
 Python 3.10+, Node.js 18+
 
-## Quick start (Windows)
-Double-click `start-aidbridge.bat`, or run `.\start-aidbridge.ps1` in PowerShell.
-The script finds Python, creates `backend/venv` if needed, installs requirements only when they changed,
-creates `backend/.env` from `backend/.env.example` if it is missing, prints which APIs are configured,
-then starts the backend on port 8000 and the frontend on port 5173. It never overwrites your keys.
+## Quick start (any OS)
+All settings live in `backend/.env`. The backend loads that file by absolute path, and it creates the file
+from `backend/.env.example` when it is missing. You never run `set`, `export` or `$env:` commands.
 
-You can also run `npm run dev` from the repo root (run `npm install` there once) to start both servers.
-API keys always live in `backend/.env`; the backend loads that file by absolute path, so you never set
-environment variables by hand. Check the current state with `backend/venv/Scripts/python.exe backend/check_config.py`
-and `backend/venv/Scripts/python.exe backend/check_datagov.py`.
+```bash
+cd AidBridge
+npm run setup     # once: env file, venv, backend + frontend packages
+npm run dev       # starts backend on :8000 and frontend on :5173
+```
+
+Then open http://localhost:5173.
+Check the configuration at any time (it prints booleans only, never keys):
+`backend/venv/Scripts/python.exe backend/check_config.py` (Windows) or
+`backend/venv/bin/python backend/check_config.py` (macOS/Linux).
+
+Windows shortcut: double-click `start-aidbridge.bat`, or run `.\start-aidbridge.ps1` in PowerShell.
+It does the same setup, never overwrites your keys, and starts both servers.
 
 ## 1. Backend
 ```bash

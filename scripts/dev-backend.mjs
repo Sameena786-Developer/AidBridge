@@ -1,6 +1,6 @@
 // Start the FastAPI backend from the backend/venv with the right Python path.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,9 +14,11 @@ if (!existsSync(python)) {
   console.error("Backend venv not found. Run start-aidbridge.bat or start-aidbridge.ps1 once to create it.");
   process.exit(1);
 }
-if (!existsSync(path.join(backend, ".env"))) {
-  console.error("backend/.env is missing. Copy backend/.env.example to backend/.env.");
-  process.exit(1);
+// Create backend/.env from the example on first run. Never overwrite saved keys.
+const envFile = path.join(backend, ".env");
+if (!existsSync(envFile)) {
+  copyFileSync(path.join(backend, ".env.example"), envFile);
+  console.log("Created backend/.env from backend/.env.example - add your API keys there.");
 }
 
 const child = spawn(python, ["-m", "uvicorn", "app.main:app", "--reload", "--port", "8000"], {

@@ -12,8 +12,7 @@ from app.config import ENV_FILE, configuration_summary, print_configuration_stat
 
 def main():
     if not ENV_FILE.exists():
-        print(f"[ERROR] Missing {ENV_FILE}. Copy backend/.env.example to backend/.env.")
-        return 1
+        print(f"[WARN] Missing {ENV_FILE}. Run 'npm run setup' to create it from backend/.env.example.")
     print_configuration_status()
     s = configuration_summary()
     if not s["llm"]:
