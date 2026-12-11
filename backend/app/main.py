@@ -1,25 +1,26 @@
 """AidBridge - Module 1: Scheme Discovery API."""
 import io
 import json
-import os
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import requests
-from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pypdf import PdfReader
 
-load_dotenv()
+from .config import configuration_summary, env, llm_configured, print_configuration_status
 
 
-def env(key, default=""):
-    return os.getenv(key, default).strip()
+@asynccontextmanager
+async def lifespan(_app):
+    print_configuration_status()
+    yield
 
 
-app = FastAPI(title="AidBridge Scheme Discovery API", version="1.0.0")
+app = FastAPI(title="AidBridge Scheme Discovery API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=env("CORS_ORIGINS", "http://localhost:5173").split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -48,10 +49,6 @@ def http_error(e):
 
 
 # ---------- AI (Gemini or OpenAI, via plain REST) ----------
-def llm_configured():
-    return bool(env("GEMINI_API_KEY") or env("OPENAI_API_KEY"))
-
-
 def ask_llm(prompt):
     """Send a prompt, get JSON back. Returns None when no AI key is set."""
     if env("GEMINI_API_KEY"):
@@ -167,9 +164,9 @@ Return JSON: {{"schemes": [{{"name": "", "department": "", "description": "", "b
 # ---------- Endpoints ----------
 @app.get("/api/health")
 def health():
+    s = configuration_summary()
     return {"status": "ok", "configured": {
-        "tavily": bool(env("TAVILY_API_KEY")), "llm": llm_configured(),
-        "datagov": bool(env("DATAGOV_API_KEY") and env("DATAGOV_RESOURCE_ID"))}}
+        "tavily": s["tavily"], "llm": s["llm"], "datagov": s["datagov"]}}
 
 
 @app.post("/api/profile/pdf")

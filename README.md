@@ -5,6 +5,16 @@ Find government schemes from official sources using a citizen profile (form or P
 ## Requirements
 Python 3.10+, Node.js 18+
 
+## Quick start (Windows)
+Double-click `start-aidbridge.bat`, or run `.\start-aidbridge.ps1` in PowerShell.
+The script finds Python, creates `backend/venv` if needed, installs requirements only when they changed,
+creates `backend/.env` from `backend/.env.example` if it is missing, prints which APIs are configured,
+then starts the backend on port 8000 and the frontend on port 5173. It never overwrites your keys.
+
+You can also run `npm run dev` from the repo root (run `npm install` there once) to start both servers.
+API keys always live in `backend/.env`; the backend loads that file by absolute path, so you never set
+environment variables by hand. Check the current state with `backend/venv/Scripts/python.exe backend/check_config.py`.
+
 ## 1. Backend
 ```bash
 cd backend

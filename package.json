@@ -1,0 +1,15 @@
+{
+  "name": "aidbridge",
+  "private": true,
+  "version": "1.0.0",
+  "description": "AidBridge - run backend and frontend together",
+  "scripts": {
+    "dev": "concurrently -k -n backend,frontend -c blue,green \"npm:dev:backend\" \"npm:dev:frontend\"",
+    "dev:backend": "node scripts/dev-backend.mjs",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "setup": "npm install && cd frontend && npm install
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
