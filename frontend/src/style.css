@@ -134,3 +134,26 @@ th { background: var(--sky); color: var(--navy); }
   .nav-links > button:not(.btn) { padding: .4rem .5rem; font-size: .9rem; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .arc path { stroke-dashoffset: 0; } }
+
+/* --- Additions for the account and feature pages --- */
+select { font: inherit; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; }
+.nav-links > button.on { color: #fff; background: rgba(255,255,255,.14); }
+.who { color: #9ec3ff; font-size: .82rem; padding: 0 .4rem; word-break: break-all; }
+.small { font-size: .85rem; }
+.hint { color: var(--muted); font-weight: 400; font-size: .82rem; }
+.row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; margin-top: .7rem; }
+.row.spread { justify-content: space-between; }
+.inline { display: flex; align-items: center; gap: .5rem; font-weight: 600; font-size: .9rem; color: var(--navy); margin-top: .8rem; }
+.inline input[type="checkbox"] { width: auto; }
+.badge.grey { background: #eef1f5; color: var(--muted); }
+.portal { display: grid; gap: .3rem; text-decoration: none; color: var(--text); }
+.portal:hover { border-color: var(--blue); }
+.steps-list { padding-left: 1.2rem; display: grid; gap: .4rem; font-size: .92rem; }
+.scheme .btn { padding: .6rem 1rem; font-size: .9rem; }
+.form .full { grid-column: 1 / -1; }
+@media print {
+  .nav, .footer, .no-print, .link { display: none !important; }
+  .section { padding: 0; }
+  .card { border: 0; padding: 0; }
+  body { font-size: 12pt; }
+}
