@@ -61,10 +61,34 @@ CREATE TABLE IF NOT EXISTS schemes (
     verification_note TEXT NOT NULL DEFAULT '',
     verified_at TEXT,
     duplicate_group TEXT NOT NULL DEFAULT '',
+    source_status TEXT NOT NULL DEFAULT 'pending',
+    last_checked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_schemes_name ON schemes(name);
+CREATE TABLE IF NOT EXISTS scheme_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scheme_id INTEGER NOT NULL REFERENCES schemes(id) ON DELETE CASCADE,
+    field TEXT NOT NULL,
+    expected TEXT NOT NULL,
+    mandatory INTEGER NOT NULL DEFAULT 1,
+    quote TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    retrieved_at TEXT NOT NULL,
+    verified_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_scheme_rules_scheme ON scheme_rules(scheme_id);
+CREATE TABLE IF NOT EXISTS scheme_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scheme_id INTEGER NOT NULL REFERENCES schemes(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    change TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS saved_schemes (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     scheme_id INTEGER NOT NULL REFERENCES schemes(id) ON DELETE CASCADE,
@@ -136,6 +160,15 @@ CREATE TABLE IF NOT EXISTS source_checks (
     status_code INTEGER,
     checked_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS translations (
+    source_hash TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source_hash, lang)
+);
 CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -153,8 +186,18 @@ def init_db():
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as db:
         db.executescript(SCHEMA)
-        db.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '1')")
+        _migrate(db)
+        db.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '2')")
     return DB_PATH
+
+
+def _migrate(conn):
+    """Add columns that a database made by an older version does not have."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(schemes)")}
+    for name, ddl in (("source_status", "TEXT NOT NULL DEFAULT 'pending'"),
+                      ("last_checked_at", "TEXT")):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE schemes ADD COLUMN {name} {ddl}")
 
 
 @contextmanager

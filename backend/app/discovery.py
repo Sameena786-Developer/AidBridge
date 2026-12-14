@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from . import db
+from . import db, rules
 from .config import env, llm_configured
 from .eligibility import evaluate
 
@@ -162,8 +162,10 @@ def save_scheme(card):
                     card.get("closing_date") or existing["closing_date"],
                     card.get("deadline_source") or existing["deadline_source"],
                     status, note, stamp, existing["id"]))
+        rules.sync(existing["id"], card.get("criteria") or {}, merged["eligibility"],
+                   merged["source_url"], card.get("state") or "")
         return existing["id"]
-    return db.execute("""INSERT INTO schemes (fingerprint, name, department, description, benefits,
+    scheme_id = db.execute("""INSERT INTO schemes (fingerprint, name, department, description, benefits,
                          eligibility, documents, application_process, apply_url, source_url, official,
                          jurisdiction, education_level, criteria, opening_date, closing_date,
                          deadline_source, verification_status, verification_note, created_at, updated_at)
@@ -175,6 +177,9 @@ def save_scheme(card):
                        json.dumps(card.get("criteria") or {}), card.get("opening_date") or None,
                        card.get("closing_date") or None, card.get("deadline_source") or "",
                        status, note, stamp, stamp))
+    rules.sync(scheme_id, card.get("criteria") or {}, values["eligibility"],
+               values["source_url"], card.get("state") or "")
+    return scheme_id
 
 
 def public_scheme(row, profile=None):
@@ -199,6 +204,8 @@ def public_scheme(row, profile=None):
         "verification_status": row["verification_status"],
         "verification_note": row["verification_note"],
         "verified_at": row["verified_at"],
+        "source_status": row["source_status"],
+        "last_checked_at": row["last_checked_at"],
         "category": check["status"], "eligibility_check": check,
     }
 

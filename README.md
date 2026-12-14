@@ -28,9 +28,33 @@ backend/venv/Scripts/python.exe scripts/check-providers.py
 
 ## What the app does
 - **Account.** Email and password. Tokens last 7 days. No Aadhaar or bank details are collected.
+- **Languages.** The page text and the result text are in English, Kannada and Hindi. Pick the
+  language in the top bar. Scheme names, departments and rule texts come from official English pages.
+- **Voice help.** The button "Speak" reads your words into the sentence box with the microphone.
+  The button "Read aloud" reads the page text back. These use the voice features of the browser,
+  so they need no key. Chrome and Edge support the microphone. Some browsers have no Kannada voice.
+- **Result text and audio in your language.** With Kannada or Hindi selected, the card text and the
+  read-aloud voice use that language. The server machine translates the English text and stores it,
+  so each sentence is translated once. The page says the text is machine translated, and
+  **Show English original** puts the official text back. No key is needed: the free MyMemory API is
+  used (5,000 characters a day, or 50,000 when `TRANSLATE_CONTACT_EMAIL` in `backend/.env` holds a
+  contact email). A configured AI key is a backup. The audio needs a Kannada or Hindi voice on the
+  computer; the page tells you when that voice is missing.
 - **Discover.** Fill a form, or write one sentence. The AI reads the sentence and fills the form.
 - **Results.** Schemes are grouped: eligible by stated rules, potential, needs verification, not eligible.
   Each card shows the rule check, the source domain and the date. You can save a scheme.
+- **Smart eligibility checker.** Fill a short form and AidBridge compares your details with the
+  eligibility rules it reads from the stored official text. The reading uses fixed patterns in
+  `backend/app/rules.py`, never an AI model, and the comparison is plain Python in
+  `backend/app/eligibility.py`. Every rule keeps the exact sentence (quote) and the source URL.
+  Results are grouped: potentially eligible, needs more information, needs manual verification, and
+  not eligible by verified rules. Filters cover Karnataka, Central, and the scheme category.
+  A rule is never guessed: a missing value gives "needs more information". A scheme whose last date
+  has passed, or whose source says no clear rule, is never shown as eligible. Your details are used
+  for the check and are not stored unless you tick **Remember these details**; **Clear saved
+  details** removes them. An admin can approve or reject each rule, and can re-open the official
+  pages. A background task checks the official pages again every `REFRESH_INTERVAL_MINUTES` and
+  marks a scheme "unavailable" when the page does not answer, without changing the stored text.
 - **Agent activity.** Each search shows the real agent runs: name, task, status, duration.
 - **Documents.** Upload a PDF, JPG or PNG up to 5 MB. AidBridge reads the text, uses OCR on scans,
   guesses the document type and shows the fields it read. You confirm or delete each file.
@@ -62,6 +86,10 @@ backend tries the next model name: `gemini-3.5-flash-lite`, `gemini-3-flash-prev
 `gemini-flash-lite-latest`. Set `GEMINI_MODEL` to a faster name if searches feel slow.
 
 Keys stay in `backend/.env`. They are never sent to the browser, never logged and never committed.
+
+The eligibility checker needs no key. `AUTO_REFRESH=0` stops the background source check,
+`REFRESH_HOURS` sets how old a check may be (default 168), and `REQUIRE_RULE_APPROVAL=1` makes
+an admin approve each new rule before the checker uses it.
 
 ## Change AI model or search provider
 Edit `backend/.env` and restart the backend. No code change is needed.
@@ -103,7 +131,10 @@ It registers a throwaway user (`smoke@example.com`) in the database you point it
 - `GET /api/deadlines`, `GET /api/notifications`, `POST /api/notifications/read`
 - `POST|GET /api/applications`, `PATCH /api/applications/{id}`
 - `GET /api/agent-runs/{request_id}`, `GET /api/portals`
+- `POST /api/eligibility/check`, `DELETE /api/eligibility/details`
 - `GET /api/admin/schemes`, `PATCH /api/admin/schemes/{id}`, `GET /api/admin/health`
+- `GET /api/admin/rules`, `PATCH /api/admin/rules/{id}`, `POST /api/admin/schemes/{id}/rules`,
+  `POST /api/admin/refresh`
 
 Interactive docs: http://localhost:8000/docs
 

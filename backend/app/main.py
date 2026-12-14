@@ -3,11 +3,12 @@
 All routes are under /api. Keys are only read from the environment, never
 returned. Every stored scheme keeps its source URL.
 """
+import asyncio
 import json
 import logging
 import os
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import agents, auth, datagov, db, discovery, documents
+from . import agents, auth, checker, datagov, db, discovery, documents, rules, translate
 from .config import (configuration_summary, env, print_configuration_status)
 from .eligibility import evaluate
 from .providers import ask_llm, provider_status, tavily_search  # noqa: F401 (kept for tests)
@@ -37,8 +38,36 @@ async def lifespan(_app):
     ocr = documents.ocr_status()
     print(f"  OCR       : {ocr['engine'] + ' ready' if ocr['ocr'] else 'not installed (PDF text still works)'}")
     print(f"  Database  : {db.DB_PATH}")
+    print(f"  Refresh   : every {env('REFRESH_INTERVAL_MINUTES', '360')} min "
+          f"({env('REFRESH_HOURS', '168')} h per source)")
+    try:
+        filled = checker.backfill_rules()
+        if filled["rules"]:
+            print(f"  Rules     : {filled['rules']} rule(s) read from stored scheme text")
+    except Exception as exc:
+        log.warning("Rule backfill skipped: %s", type(exc).__name__)
     print()
+    task = None
+    if env("AUTO_REFRESH", "1") != "0":
+        task = asyncio.create_task(source_refresh_loop())
     yield
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+async def source_refresh_loop():
+    """Re-open official pages in the background. A failure keeps the old record."""
+    minutes = max(15, int(env("REFRESH_INTERVAL_MINUTES", "360") or 360))
+    while True:
+        try:
+            result = await asyncio.to_thread(checker.refresh_due)
+            if result["checked"]:
+                log.info("Source refresh: %s checked, %s failed", result["checked"], result["failed"])
+        except Exception as exc:  # the loop must outlive one bad request
+            log.warning("Source refresh failed: %s", type(exc).__name__)
+        await asyncio.sleep(minutes * 60)
 
 
 app = FastAPI(title="AidBridge API", version="2.0.0", lifespan=lifespan)
@@ -117,6 +146,30 @@ class CombinationBody(BaseModel):
     scheme_ids: list[int]
 
 
+class TranslateBody(BaseModel):
+    lang: str = "en"
+    texts: list[str] = Field(default_factory=list)
+
+
+class EligibilityBody(BaseModel):
+    """The details the checker needs. All are optional, so a person can skip."""
+    age: int | None = None
+    state: str | None = None
+    district: str | None = None
+    gender: str | None = None
+    annual_income: float | None = None
+    category: str | None = None
+    occupation: str | None = None
+    education_level: str | None = None
+    course: str | None = None
+    institution_type: str | None = None
+    academic_year: str | None = None
+    marks_percentage: float | None = None
+    disability: str | None = None
+    employment: str | None = None
+    remember: bool = False
+
+
 def current_profile(user):
     if not user:
         return {}
@@ -150,6 +203,12 @@ def health():
         "database": {"ok": db_ok, "error": db_error, "engine": "sqlite",
                      "tables": "ready" if db_ok else "unknown"},
         "ocr": ocr,
+        "translate": translate.translator_status(),
+        "checker": {"engine": "deterministic", "rules_supported": list(rules.SUPPORTED),
+                    "approval_required": rules.approval_required(),
+                    "auto_refresh": env("AUTO_REFRESH", "1") != "0",
+                    "refresh_hours": env("REFRESH_HOURS", "168"),
+                    "rules": (db.one("SELECT COUNT(*) AS n FROM scheme_rules") or {}).get("n", 0)},
         "providers": provider_status(),
         "registered_schemes": (db.one("SELECT COUNT(*) AS n FROM schemes") or {}).get("n", 0),
     }
@@ -320,6 +379,10 @@ def scheme_detail(scheme_id: int, user=Depends(auth.user_from_header)):
         card["saved"] = bool(db.one("SELECT 1 AS ok FROM saved_schemes WHERE user_id = ? AND scheme_id = ?",
                                     (user["id"], scheme_id)))
     card["guide"] = agents.guide_agent(card)
+    card["rules"] = rules.public_rows(scheme_id)
+    card["history"] = db.query(
+        "SELECT change, detail, source_url, created_at FROM scheme_history "
+        "WHERE scheme_id = ? ORDER BY id DESC LIMIT 10", (scheme_id,))
     card["source_history"] = db.query(
         "SELECT url, ok, status_code, checked_at FROM source_checks WHERE scheme_id = ? "
         "ORDER BY id DESC LIMIT 10", (scheme_id,))
@@ -709,3 +772,102 @@ async def profile_from_pdf(request: Request, file: UploadFile = File(...),
 def portals():
     return {"items": discovery.PORTALS,
             "note": "These are official entry points. AidBridge does not submit applications for you."}
+
+
+# ---------- Translation of result text ----------
+@app.post("/api/translate")
+def post_translate(body: TranslateBody, request: Request, user=Depends(auth.require_user)):
+    """Translate official English text into Kannada or Hindi.
+
+    The result is machine translated. The official English page stays the source.
+    """
+    auth.rate_limit(client_key(request, "translate"), 120, 60)
+    texts = [t.strip()[:1200] for t in body.texts[:60] if t and t.strip()]
+    if not texts or body.lang == "en":
+        return {"lang": body.lang, "provider": "",
+                "items": [{"source": t, "text": t, "ok": True} for t in texts]}
+    items, provider = translate.translate_texts(texts, body.lang)
+    return {"lang": body.lang, "provider": provider, "items": items}
+
+
+# ---------- Smart eligibility checker ----------
+@app.post("/api/eligibility/check")
+def eligibility_check(body: EligibilityBody, request: Request, user=Depends(auth.require_user)):
+    """Compare the details with the rules read from official pages.
+
+    The details are used once and are not stored, unless `remember` is true.
+    """
+    auth.rate_limit(client_key(request, "eligibility"), 20, 60)
+    details = body.model_dump(exclude_none=True)
+    details.pop("remember", None)
+    result = checker.check(details)
+    result["profile"] = checker.clean_profile(details)
+    if body.remember:
+        clean = {k: v for k, v in checker.clean_profile(details).items() if v not in (None, "")}
+        db.execute("INSERT INTO profiles (user_id, data, updated_at) VALUES (?,?,?) "
+                   "ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+                   (user["id"], json.dumps(clean), db.now()))
+        db.audit(user["id"], "eligibility_save", ",".join(clean))
+        result["saved"] = True
+    else:
+        result["saved"] = False
+    return result
+
+
+@app.delete("/api/eligibility/details")
+def clear_eligibility_details(user=Depends(auth.require_user)):
+    """Remove the saved details and the saved check inputs of this user."""
+    db.execute("DELETE FROM profiles WHERE user_id = ?", (user["id"],))
+    db.audit(user["id"], "eligibility_details_clear")
+    return {"cleared": True}
+
+
+# ---------- Admin: rule approval and refresh ----------
+class RuleStatusBody(BaseModel):
+    status: str
+
+
+@app.get("/api/admin/rules")
+def admin_rules(status: str = "", limit: int = 100, user=Depends(auth.require_admin)):
+    sql = ("SELECT r.*, s.name AS scheme_name, s.verification_status FROM scheme_rules r "
+           "JOIN schemes s ON s.id = r.scheme_id")
+    params = ()
+    if status:
+        sql += " WHERE r.status = ?"
+        params = (status,)
+    rows = db.query(sql + " ORDER BY r.id DESC LIMIT ?", params + (max(1, min(limit, 300)),))
+    return {"items": [{"id": r["id"], "scheme_id": r["scheme_id"], "scheme_name": r["scheme_name"],
+                       "field": r["field"], "expected": rules.read_expected(r), "quote": r["quote"],
+                       "source_url": r["source_url"], "status": r["status"],
+                       "approval_required": rules.approval_required(),
+                       "retrieved_at": r["retrieved_at"]} for r in rows]}
+
+
+@app.patch("/api/admin/rules/{rule_id}")
+def admin_rule_status(rule_id: int, body: RuleStatusBody, user=Depends(auth.require_admin)):
+    if not db.one("SELECT id FROM scheme_rules WHERE id = ?", (rule_id,)):
+        raise HTTPException(404, "Rule not found.")
+    if not rules.set_status(rule_id, body.status):
+        raise HTTPException(400, "Status must be approved, pending or rejected.")
+    db.audit(user["id"], "admin_rule_status", f"{rule_id}:{body.status}")
+    return {"rule_id": rule_id, "status": body.status}
+
+
+@app.post("/api/admin/schemes/{scheme_id}/rules")
+def admin_extract_rules(scheme_id: int, user=Depends(auth.require_admin)):
+    """Read the stored official text again and add the new rules."""
+    row = db.one("SELECT * FROM schemes WHERE id = ?", (scheme_id,))
+    if not row:
+        raise HTTPException(404, "Scheme not found.")
+    added = rules.sync(scheme_id, db.load_json(row["criteria"], {}), row["eligibility"],
+                       row["source_url"], row["jurisdiction"])
+    db.audit(user["id"], "admin_rules_extract", f"{scheme_id}:{added}")
+    return {"added": added, "rules": rules.public_rows(scheme_id)}
+
+
+@app.post("/api/admin/refresh")
+def admin_refresh(user=Depends(auth.require_admin)):
+    """Open the official pages now, instead of waiting for the timer."""
+    result = checker.refresh_due(limit=12)
+    db.audit(user["id"], "admin_refresh", str(result))
+    return result
